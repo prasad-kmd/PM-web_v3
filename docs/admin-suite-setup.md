@@ -191,3 +191,32 @@ Share an empty Notion page with your invoice integration and set `NOTION_INVOICE
 ## 6. Content Insights Studio (`/insights`) & Telegram Topic Routing
 
 For setting up the **Content Insights** studio (`/insights`), ad-blocker-resilient Firebase Realtime Database read counters, inline comment moderation, and per-topic Telegram group routing (`TELEGRAM_TOPIC_*`), see [`docs/engagement-and-insights.md`](./engagement-and-insights.md).
+
+---
+
+## 7. Admin-Only Free AI Copilot (`UnoRouter :free`)
+
+All four owner studios can optionally share a zero-cost AI backend powered by **UnoRouter `:free` models** (`lib/ai/*`), guarded strictly behind `requireAdminSession()` (`404` stealth behavior when logged out) and a code-level `:free` suffix allowlist (`assertFreeModelId`):
+
+```env
+UNOROUTER_API_KEY=sk-ur-...
+UNOROUTER_DEFAULT_MODEL=glm-5.3-flash:free
+UNOROUTER_FALLBACK_MODELS=minimax-m3.1-flash:free,mimo-v2.6-flash:free,axon-1.8-flash:free,kimi-k3.1-pro:free
+```
+
+### Token & Rate-Limit Conservation Architecture
+
+1. **`:free`-Only Guardrail:** Any model ID without the `:free` suffix is rejected before network dispatch so paid UnoRouter credits can never be consumed.
+2. **Automatic Per-Model `429` / `503` Rotation:** UnoRouter enforces ~1 request/minute per `:free` model per user (`HTTP 429` with `Retry-After`) and `HTTP 503` (`get_channel_failed`) when free channels are saturated. `lib/ai/unorouter.ts` records per-model cooldowns in memory and immediately fails over to the next healthy `:free` model in the chain inside a single-concurrency queue.
+3. **Dual-Layer Persistent Cache:** Every prompt is hashed (`SHA-256`) and cached in an in-memory LRU plus Firebase Realtime Database (`adminAi/cache/{hash}`, reusing `FIREBASE_DATABASE_URL` + `FIREBASE_DATABASE_SECRET` when configured), so repeat inspections consume **0 live tokens**.
+4. **Short-Key Wire JSON & Hard Token Budgets:** Prompts strip boilerplate, cap inputs to ~150–450 tokens, and request compact single-letter JSON keys (`max_tokens` capped at `260–420` per task), validated with Zod on the server.
+
+### Studio Touchpoints
+
+| Studio | AI Capability | Route |
+| --- | --- | --- |
+| **Cinema Studio** (`/cinema`) | Title **Suggestions** (franchise timeline + curated films/series + novels/games/lore), Library **Tonight's pick** Watchlist concierge, and Settings **AI Quota & Model Switcher** | `GET /api/cinema/suggestions`, `GET /api/cinema/tonight`, `GET/POST /api/admin/ai/status` |
+| **OG Image Studio** (`/og-studio`) | **AI copy & preset** — generates 3 concise headlines, subtitle, kicker, tags, and matching Bloom backdrop/accent/icon | `POST /api/admin/ai/assist` (`tool: "og_copy"`) |
+| **Invoice Studio** (`/invoices`) | **Scope → Items** — converts rough engineering tasks, hours, and rates into structured line items + polite client note | `POST /api/admin/ai/assist` (`tool: "invoice_scope"`) |
+| **Content Insights** (`/insights`) | **AI Copilot** tab — Executive Readership Brief (+ 1-click push to `TELEGRAM_TOPIC_SYSTEM`), **CMS SEO / Taxonomy / Glossary Gap Auditor**, and UnoRouter `:free` quota console | `POST /api/admin/ai/assist` (`tool: "insights_brief"`, `tool: "cms_audit"`), `GET/POST /api/admin/ai/status` |
+

@@ -1,5 +1,6 @@
 import "server-only";
 
+import { isUnoRouterConfigured } from "@/lib/ai/unorouter";
 import type { CinemaCapabilities } from "./types";
 
 export type { CinemaCapabilities };
@@ -93,5 +94,6 @@ export function getCinemaCapabilities(): CinemaCapabilities {
     notion:
       getNotionWriteToken() !== null && getCinemaLibraryDataSourceId() !== null,
     settings: getCinemaSettingsPageId() !== null,
+    ai: isUnoRouterConfigured(),
   };
 }

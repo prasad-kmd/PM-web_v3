@@ -160,7 +160,7 @@ function CinemaStudioShell() {
   const capabilities: CinemaCapabilities =
     status.kind === "ready"
       ? status.capabilities
-      : { tmdb: false, omdb: false, notion: false, settings: false };
+      : { tmdb: false, omdb: false, notion: false, settings: false, ai: false };
 
   const view =
     !capabilities.tmdb && route.view !== "stats" ? (

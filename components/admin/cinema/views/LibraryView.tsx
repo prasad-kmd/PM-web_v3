@@ -1,13 +1,15 @@
 "use client";
 
-import { Bookmark01Icon } from "@hugeicons/core-free-icons";
+import { Bookmark01Icon, SparklesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useMemo, useState } from "react";
 
 import { PosterRail } from "@/components/admin/cinema/home/PosterRail";
 import { PosterCard } from "@/components/admin/cinema/parts/PosterCard";
 import { StateNotice } from "@/components/admin/cinema/parts/StateNotice";
+import { TonightPickDialog } from "@/components/admin/cinema/parts/TonightPickDialog";
 import { useCinemaLibrary } from "@/components/admin/cinema/store/LibraryProvider";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectItem,
@@ -76,6 +78,7 @@ export function LibraryView({
   const [status, setStatus] = useState<CinemaLibraryStatus | "all">("all");
   const [type, setType] = useState<TypeFilter>("all");
   const [sort, setSort] = useState<Sort>("recent");
+  const [tonightOpen, setTonightOpen] = useState(false);
 
   const counts = useMemo(() => {
     const map = new Map<CinemaLibraryStatus, number>();
@@ -151,24 +154,35 @@ export function LibraryView({
             {counts.get("Watched") ?? 0} finished
           </p>
         </div>
-        <Select
-          items={SORT_ITEMS}
-          value={sort}
-          onValueChange={(value) => {
-            if (typeof value === "string") setSort(value as Sort);
-          }}
-        >
-          <SelectTrigger className="min-w-40">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectPopup>
-            {SORT_ITEMS.map((item) => (
-              <SelectItem key={item.value} value={item.value}>
-                {item.label}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setTonightOpen(true)}
+          >
+            <HugeiconsIcon icon={SparklesIcon} strokeWidth={1.9} size={13} />
+            Tonight&apos;s pick
+          </Button>
+
+          <Select
+            items={SORT_ITEMS}
+            value={sort}
+            onValueChange={(value) => {
+              if (typeof value === "string") setSort(value as Sort);
+            }}
+          >
+            <SelectTrigger className="min-w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup>
+              {SORT_ITEMS.map((item) => (
+                <SelectItem key={item.value} value={item.value}>
+                  {item.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
       </header>
 
       {watching.length > 0 && status === "all" && type === "all" ? (
@@ -259,6 +273,12 @@ export function LibraryView({
       <p className="cinema-panel-hint">
         {byTitleKey.size} rows reconciled with the library store.
       </p>
+
+      <TonightPickDialog
+        open={tonightOpen}
+        onOpenChange={setTonightOpen}
+        onSelectTitle={onOpenTitle}
+      />
     </div>
   );
 }

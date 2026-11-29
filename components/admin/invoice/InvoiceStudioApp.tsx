@@ -16,6 +16,7 @@ import {
   RefreshIcon,
   Search01Icon,
   Settings02Icon,
+  SparklesIcon,
   Upload04Icon,
   UserCircleIcon,
 } from "@hugeicons/core-free-icons";
@@ -38,6 +39,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import type { InvoiceScopeSuggestion } from "@/lib/admin/ai-tools";
 import {
   computeInvoiceTotals,
   CURRENCY_META,
@@ -185,6 +187,60 @@ export function InvoiceStudioApp() {
   );
   const [savingInvoice, setSavingInvoice] = useState(false);
   const [pdfBusyId, setPdfBusyId] = useState<string | null>(null);
+  const [aiScopeOpen, setAiScopeOpen] = useState(false);
+  const [aiScopeText, setAiScopeText] = useState("");
+  const [aiScopeBusy, setAiScopeBusy] = useState(false);
+  const [aiScopeTokens, setAiScopeTokens] = useState<string | null>(null);
+
+  const handleParseAiScope = async (replaceItems: boolean) => {
+    if (!aiScopeText.trim()) {
+      toast.error("Paste scope notes or rough task bullets first.");
+      return;
+    }
+    setAiScopeBusy(true);
+    try {
+      const res = await fetch("/api/admin/ai/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tool: "invoice_scope",
+          scopeNotes: aiScopeText,
+          currency: draft.currency,
+          clientName: draft.client.name || draft.client.company || undefined,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as
+        | (InvoiceScopeSuggestion & { error?: string })
+        | null;
+      if (!res.ok || !json || !Array.isArray(json.items)) {
+        toast.error(json?.error ?? "Could not parse scope notes.");
+        return;
+      }
+      const parsedItems: InvoiceLineItem[] = json.items.map((row) => ({
+        id: newLineItemId(),
+        description: row.description,
+        quantity: row.quantity,
+        unitPrice: row.unitPrice,
+      }));
+      setDraft((prev) => ({
+        ...prev,
+        items: replaceItems ? parsedItems : [...prev.items, ...parsedItems],
+        notes: prev.notes.trim() ? prev.notes : json.clientNote || prev.notes,
+      }));
+      setAiScopeTokens(
+        json.meta.cached
+          ? "Cached · 0 tok"
+          : `${json.meta.usage.totalTokens} tok · ${json.meta.model}`,
+      );
+      toast.success(
+        `Added ${parsedItems.length} structured line item${parsedItems.length === 1 ? "" : "s"}.`,
+      );
+    } catch {
+      toast.error("Could not reach the AI scope parser.");
+    } finally {
+      setAiScopeBusy(false);
+    }
+  };
 
   // Client Directory editor state
   const [editingClientId, setEditingClientId] = useState<string | null>(null);
@@ -1473,28 +1529,82 @@ export function InvoiceStudioApp() {
               <section className="invoice-form-card">
                 <div className="invoice-form-card-head">
                   <h4>Line Items ({draft.items.length})</h4>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      setDraft((p) => ({
-                        ...p,
-                        items: [
-                          ...p.items,
-                          {
-                            id: newLineItemId(),
-                            description: "",
-                            quantity: 1,
-                            unitPrice: 0,
-                          },
-                        ],
-                      }))
-                    }
-                  >
-                    <HugeiconsIcon icon={Add01Icon} strokeWidth={2} size={12} />
-                    <span>Add item</span>
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant={aiScopeOpen ? "secondary" : "ghost"}
+                      onClick={() => setAiScopeOpen((open) => !open)}
+                    >
+                      <HugeiconsIcon
+                        icon={SparklesIcon}
+                        strokeWidth={2}
+                        size={12}
+                      />
+                      <span>Scope → Items</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        setDraft((p) => ({
+                          ...p,
+                          items: [
+                            ...p.items,
+                            {
+                              id: newLineItemId(),
+                              description: "",
+                              quantity: 1,
+                              unitPrice: 0,
+                            },
+                          ],
+                        }))
+                      }
+                    >
+                      <HugeiconsIcon
+                        icon={Add01Icon}
+                        strokeWidth={2}
+                        size={12}
+                      />
+                      <span>Add item</span>
+                    </Button>
+                  </div>
                 </div>
+
+                {aiScopeOpen ? (
+                  <div className="mb-3 flex flex-col gap-2 rounded-[10px] border bg-muted/40 p-2.5">
+                    <Textarea
+                      size="sm"
+                      rows={3}
+                      maxLength={1000}
+                      value={aiScopeText}
+                      onChange={(e) => setAiScopeText(e.target.value)}
+                      placeholder="Paste rough tasks, hours, or rates (e.g. PCB layout rev 2 - 45000, firmware PID tuning 6h @ 4500)..."
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          loading={aiScopeBusy}
+                          onClick={() => void handleParseAiScope(false)}
+                        >
+                          Append items
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={aiScopeBusy}
+                          onClick={() => void handleParseAiScope(true)}
+                        >
+                          Replace items
+                        </Button>
+                      </div>
+                      <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {aiScopeTokens ?? "UnoRouter :free"}
+                      </span>
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="invoice-items-stack">
                   {draft.items.map((item, idx) => {

@@ -27,6 +27,7 @@ import {
   Link01Icon,
   RefreshIcon,
   Search01Icon,
+  SparklesIcon,
   ViewIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -45,6 +46,7 @@ import {
   type TooltipContentProps,
 } from "recharts";
 import { toast } from "sonner";
+import { InsightsAiPanel } from "@/components/admin/insights/InsightsAiPanel";
 import { LoadingView } from "@/components/system/states/LoadingView";
 import { Button } from "@/components/ui/button";
 import {
@@ -67,7 +69,7 @@ import type {
   InsightsReport,
 } from "@/lib/engagement/types";
 
-type InsightsTab = "overview" | "entries" | "audience";
+type InsightsTab = "overview" | "entries" | "audience" | "copilot";
 type ChartStyle = "area" | "bars";
 type EntrySortMode = "period" | "allTime" | "recent";
 
@@ -490,6 +492,11 @@ export function ContentInsightsApp() {
       label: "Audience",
       icon: Globe02Icon,
     },
+    {
+      id: "copilot",
+      label: "AI Copilot",
+      icon: SparklesIcon,
+    },
   ] as const;
 
   return (
@@ -600,7 +607,15 @@ export function ContentInsightsApp() {
 
       {/* Scrollable Studio Viewport */}
       <div ref={scrollPaneRef} className="insights-pane-scroll">
-        {!report?.configured ? (
+        {tab === "copilot" && !report?.configured ? (
+          <div className="insights-tab-panel">
+            <InsightsAiPanel
+              range={range}
+              collection={collection}
+              readershipConfigured={false}
+            />
+          </div>
+        ) : !report?.configured ? (
           <section className="insights-setup-state" role="status">
             <div className="insights-setup-glyph" aria-hidden>
               <HugeiconsIcon
@@ -1330,6 +1345,15 @@ export function ContentInsightsApp() {
                   third-party tracking cookies.
                 </p>
               </div>
+            </TabsContent>
+
+            {/* Tab 4: AI Copilot (UnoRouter :free) */}
+            <TabsContent value="copilot" className="insights-tab-panel">
+              <InsightsAiPanel
+                range={range}
+                collection={collection}
+                readershipConfigured={Boolean(report?.configured)}
+              />
             </TabsContent>
           </TabsContents>
         )}

@@ -35,6 +35,7 @@ import {
   formatContentDate,
   type ContentType,
 } from "@/lib/content-types";
+import type { OgCopySuggestion } from "@/lib/admin/ai-tools";
 import type { SearchEntry, SearchIndexResponse } from "@/lib/search-score";
 import {
   buildOgCustomQuery,
@@ -234,6 +235,49 @@ export function OgStudioApp() {
   const [localFileName, setLocalFileName] = useState<string | null>(null);
   const [publishedEntries, setPublishedEntries] = useState<SearchEntry[]>([]);
   const [selectedEntryId, setSelectedEntryId] = useState<string>("__none__");
+  const [aiCopyBusy, setAiCopyBusy] = useState(false);
+  const [aiCopyResult, setAiCopyResult] = useState<OgCopySuggestion | null>(
+    null,
+  );
+
+  const handleGenerateAiCopy = async (bypassCache = false) => {
+    if (!config.title.trim()) {
+      toast.error("Enter a working headline or pick an entry first.");
+      return;
+    }
+    setAiCopyBusy(true);
+    try {
+      const entryType =
+        selectedEntryId !== "__none__"
+          ? selectedEntryId.split(":")[0]
+          : undefined;
+      const res = await fetch("/api/admin/ai/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          tool: "og_copy",
+          title: config.title,
+          description: config.description,
+          category: config.category,
+          entryType,
+          bypassCache,
+        }),
+      });
+      const json = (await res.json().catch(() => null)) as
+        | (OgCopySuggestion & { error?: string })
+        | null;
+      if (!res.ok || !json || !Array.isArray(json.headlines)) {
+        toast.error(json?.error ?? "AI copy assistant could not run.");
+        return;
+      }
+      setAiCopyResult(json);
+      toast.success("Generated social copy & visual preset.");
+    } catch {
+      toast.error("Could not reach the AI copy endpoint.");
+    } finally {
+      setAiCopyBusy(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -643,6 +687,87 @@ export function OgStudioApp() {
                     </Select>
                   </div>
                 )}
+
+                <div className="admin-field-block rounded-[10px] border bg-muted/40 p-2.5">
+                  <div className="admin-field-row">
+                    <span className="admin-field-label flex items-center gap-1.5">
+                      <HugeiconsIcon
+                        icon={SparklesIcon}
+                        strokeWidth={2}
+                        size={12}
+                      />
+                      AI copy &amp; preset (:free)
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      loading={aiCopyBusy}
+                      onClick={() => void handleGenerateAiCopy(Boolean(aiCopyResult))}
+                    >
+                      {aiCopyResult ? "Regenerate" : "Suggest"}
+                    </Button>
+                  </div>
+
+                  {aiCopyResult ? (
+                    <div className="mt-2 flex flex-col gap-1.5">
+                      <div className="flex flex-col gap-1">
+                        {aiCopyResult.headlines.map((headline) => (
+                          <button
+                            key={headline}
+                            type="button"
+                            onClick={() =>
+                              update("title", headline.slice(0, 180))
+                            }
+                            className="rounded-md border bg-card px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-muted"
+                            title="Apply headline"
+                          >
+                            {headline}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <Button
+                          size="xs"
+                          variant="secondary"
+                          onClick={() => {
+                            setConfig((prev) => ({
+                              ...prev,
+                              title:
+                                aiCopyResult.headlines[0]?.slice(0, 180) ??
+                                prev.title,
+                              description: aiCopyResult.subtitle.slice(0, 320),
+                              kicker:
+                                aiCopyResult.kicker.slice(0, 60) || prev.kicker,
+                              tags:
+                                aiCopyResult.tags.slice(0, 160) || prev.tags,
+                              backdrop: aiCopyResult.backdrop,
+                              accent: aiCopyResult.accent,
+                              icon: aiCopyResult.icon,
+                            }));
+                            toast.success("Applied AI copy & Bloom preset.");
+                          }}
+                        >
+                          <HugeiconsIcon
+                            icon={Tick02Icon}
+                            strokeWidth={2}
+                            size={11}
+                          />
+                          Apply copy &amp; preset
+                        </Button>
+                        <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                          {aiCopyResult.meta.cached
+                            ? "Cached · 0 tok"
+                            : `${aiCopyResult.meta.usage.totalTokens} tok`}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-[11.5px] leading-relaxed text-muted-foreground">
+                      Drafts 3 compact headlines, subtitle, tags, and matching
+                      Bloom backdrop from your working title.
+                    </p>
+                  )}
+                </div>
 
                 <div className="admin-field-block">
                   <div className="admin-field-row">
