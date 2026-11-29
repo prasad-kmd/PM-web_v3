@@ -217,3 +217,33 @@ rows remain valid but may not have it. To populate it on an old row, remove and
 re-add the title (this also removes its saved rating, progress and notes, so
 record those first). Session storage is process-local and can be lost on restart
 or differ across server instances.
+
+---
+
+## 8. Title Suggestions, Franchise Universe & Tonight's Pick (`UnoRouter :free`)
+
+Every title detail view (`/cinema/title/[mediaType]/[tmdbId]`) includes a
+**Suggestions** button (plus a direct franchise pill when TMDB reports
+`belongs_to_collection`), and `/cinema/library` includes a **Tonight's pick**
+Watchlist concierge:
+
+- **Franchise & Collection Universe (`0` AI tokens):** Canonical movie
+  franchises are fetched deterministically from TMDB `/collection/{id}`, sorted
+  chronologically, and cross-referenced against your Notion library (`Watched`
+  vs `Next in franchise`).
+- **AI-Curated Related Films, Companion Series & Beyond Screen:** When
+  `UNOROUTER_API_KEY` is set, `lib/cinema/suggestions-ai.ts` sends a compact
+  ~170–220 token micro-digest (title, year, director/creator, genres, short
+  synopsis, and up to 5 top-rated Notion library seeds) to UnoRouter `:free`
+  models (`glm-5.3-flash:free` → `minimax-m3.1-flash:free` →
+  `mimo-v2.6-flash:free` → `axon-1.8-flash:free` → `kimi-k3.1-pro:free`),
+  resolves AI picks against TMDB in parallel for live posters/ratings, and
+  surfaces source novels, manga, games, and lore connections under **Beyond
+  screen & lore**.
+- **Graceful TMDB Fallback:** If `UNOROUTER_API_KEY` is omitted or all free
+  upstream channels are temporarily busy, the dialog still renders the complete
+  TMDB franchise timeline and TMDB recommendations.
+- **Free Quota Controls:** Inspect live `:free` model cooldowns, cumulative
+  prompt/completion token usage, preferred `:free` model selection, and response
+  cache purge under `/cinema/settings` (**AI Copilot**).
+

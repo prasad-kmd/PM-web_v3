@@ -1,6 +1,10 @@
 "use client";
 
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
+
 import { useCinemaLibrary } from "@/components/admin/cinema/store/LibraryProvider";
+import { invalidateCinemaCache } from "@/components/admin/cinema/store/use-cinema-fetch";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -9,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import type { AiStatusSummary } from "@/lib/ai/types";
 import {
   CINEMA_LANGUAGE_OPTIONS,
   CINEMA_PLAYBACK_PROVIDERS,
@@ -65,6 +70,86 @@ export function SettingsView() {
     saving,
     reload,
   } = useCinemaLibrary();
+
+  const [aiStatus, setAiStatus] = useState<AiStatusSummary | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+
+  const loadAiStatus = useCallback(async (discover = false) => {
+    try {
+      const res = await fetch(
+        `/api/admin/ai/status${discover ? "?discover=1" : ""}`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) return;
+      const json = (await res.json()) as AiStatusSummary;
+      setAiStatus(json);
+    } catch {
+      // Quietly omit if offline.
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAiStatus(true);
+  }, [loadAiStatus]);
+
+  const freeModelItems = useMemo(() => {
+    const ids = new Set<string>(aiStatus?.activeChain ?? []);
+    for (const id of aiStatus?.discoveredFreeModels ?? []) {
+      ids.add(id);
+    }
+    return [...ids].map((id) => ({ value: id, label: id }));
+  }, [aiStatus?.activeChain, aiStatus?.discoveredFreeModels]);
+
+  const handleSelectAiModel = async (model: string) => {
+    setAiBusy(true);
+    try {
+      const res = await fetch("/api/admin/ai/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set_preferred_model", model }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        status?: AiStatusSummary;
+        error?: string;
+      } | null;
+      if (!res.ok || !json?.status) {
+        toast.error(json?.error ?? "Could not switch preferred free model.");
+        return;
+      }
+      setAiStatus(json.status);
+      toast.success(`Preferred free model set to ${model}`);
+    } catch {
+      toast.error("Could not update AI model preference.");
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handlePurgeAiCache = async () => {
+    setAiBusy(true);
+    try {
+      const res = await fetch("/api/admin/ai/status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "purge_cache" }),
+      });
+      const json = (await res.json().catch(() => null)) as {
+        status?: AiStatusSummary;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        toast.error(json?.error ?? "Could not purge AI cache.");
+        return;
+      }
+      invalidateCinemaCache("/api/cinema/suggestions");
+      if (json?.status) setAiStatus(json.status);
+      toast.success("AI response cache cleared.");
+    } catch {
+      toast.error("Could not purge AI cache.");
+    } finally {
+      setAiBusy(false);
+    }
+  };
 
   return (
     <div className="cinema-scroll">
@@ -250,6 +335,121 @@ export function SettingsView() {
           Library rows use a lossless JSON payload plus visible columns, so the
           databases stay readable inside Notion without the app.
         </p>
+      </section>
+
+      <section
+        className="cinema-settings-group"
+        aria-label="AI Copilot and free token quota"
+      >
+        <h3 className="cinema-rail-title">AI Copilot (UnoRouter :free)</h3>
+
+        <div className="cinema-setting-row">
+          <div className="cinema-setting-copy">
+            <p className="cinema-setting-title">Preferred free model</p>
+            <p className="cinema-setting-body">
+              Only `:free` models are accepted so owner tools never spend paid
+              credits. If the primary model hits its ~1 req/min cap, the router
+              fails over across the `:free` fallback chain automatically.
+            </p>
+          </div>
+
+          {aiStatus && freeModelItems.length > 0 ? (
+            <Select
+              items={freeModelItems}
+              value={aiStatus.preferredModel}
+              onValueChange={(value) => {
+                if (typeof value === "string") {
+                  void handleSelectAiModel(value);
+                }
+              }}
+            >
+              <SelectTrigger className="min-w-52">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {freeModelItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          ) : null}
+        </div>
+
+        {aiStatus ? (
+          <>
+            <div className="cinema-ai-ledger-grid tabular-nums">
+              <div className="cinema-ai-stat-box">
+                <span>AI status</span>
+                <strong>
+                  {aiStatus.configured ? "Ready (:free)" : "Unconfigured"}
+                </strong>
+              </div>
+              <div className="cinema-ai-stat-box">
+                <span>Cache hits / requests</span>
+                <strong>
+                  {aiStatus.ledger.cacheHits} / {aiStatus.ledger.totalRequests}
+                </strong>
+              </div>
+              <div className="cinema-ai-stat-box">
+                <span>Live tokens used</span>
+                <strong>
+                  {aiStatus.ledger.totalTokens.toLocaleString("en-US")}
+                </strong>
+              </div>
+            </div>
+
+            <div className="cinema-stage-facts">
+              <div>
+                <dt>Cache backend</dt>
+                <dd>
+                  {aiStatus.storageMode === "rtdb"
+                    ? "Firebase RTDB + memory LRU"
+                    : "Session memory LRU"}
+                </dd>
+              </div>
+              <div>
+                <dt>Prompt / completion</dt>
+                <dd className="cinema-mono">
+                  {aiStatus.ledger.promptTokens.toLocaleString("en-US")} in ·{" "}
+                  {aiStatus.ledger.completionTokens.toLocaleString("en-US")} out
+                </dd>
+              </div>
+              <div>
+                <dt>Fallback chain</dt>
+                <dd className="cinema-mono">
+                  {aiStatus.models
+                    .map((m) =>
+                      m.coolingDown
+                        ? `${m.id} (${m.cooldownRemainingSec}s)`
+                        : m.id,
+                    )
+                    .join(" → ")}
+                </dd>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={aiBusy}
+                onClick={() => void handlePurgeAiCache()}
+              >
+                Clear AI cache
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={aiBusy}
+                onClick={() => void loadAiStatus(true)}
+              >
+                Refresh quota
+              </Button>
+            </div>
+          </>
+        ) : null}
       </section>
     </div>
   );

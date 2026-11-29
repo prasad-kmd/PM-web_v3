@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { AiRunMeta } from "@/lib/ai/types";
 import {
   CINEMA_DEFAULT_LANGUAGE,
   CINEMA_DEFAULT_REGION,
@@ -49,6 +50,8 @@ export type CinemaCapabilities = {
   notion: boolean;
   /** True when `NOTION_CINEMA_SETTINGS_PAGE_ID` is set (settings live there). */
   settings: boolean;
+  /** True when `UNOROUTER_API_KEY` is configured for `:free` AI tools. */
+  ai?: boolean;
 };
 
 /** Where the settings screen's values actually live. */
@@ -437,6 +440,16 @@ export const TmdbPersonSchema = z.object({
     .nullish(),
 });
 export type TmdbPerson = z.infer<typeof TmdbPersonSchema>;
+
+export const TmdbCollectionDetailSchema = z.object({
+  id: z.number(),
+  name: z.string(),
+  overview: z.string().nullish(),
+  poster_path: z.string().nullish(),
+  backdrop_path: z.string().nullish(),
+  parts: z.array(TmdbMediaItemSchema).nullish(),
+});
+export type TmdbCollectionDetail = z.infer<typeof TmdbCollectionDetailSchema>;
 
 /* -------------------------------------------------------------------------- */
 /* Normalised domain model                                                    */
@@ -907,3 +920,99 @@ export type CinemaTastePayload = {
   reason: string;
   items: CinemaTitle[];
 };
+
+/* -------------------------------------------------------------------------- */
+/* AI Suggestions, Franchise Universe & Tonight's Pick                        */
+/* -------------------------------------------------------------------------- */
+
+export type CinemaCollectionDetail = {
+  id: number;
+  name: string;
+  overview: string;
+  posterPath: string | null;
+  backdropPath: string | null;
+  parts: CinemaTitle[];
+};
+
+export type CinemaSuggestionAngle =
+  | "balanced"
+  | "hidden_gems"
+  | "same_mood"
+  | "franchise_lore";
+
+export type CinemaSuggestedScreenItem = {
+  title: string;
+  year: number | null;
+  mediaType: CinemaMediaType;
+  connectionTag: string;
+  reason: string;
+  resolved: CinemaTitle | null;
+};
+
+export type CinemaRelatedBeyondKind =
+  | "book"
+  | "comic"
+  | "soundtrack"
+  | "game"
+  | "documentary"
+  | "essay";
+
+export type CinemaRelatedBeyondItem = {
+  title: string;
+  kind: CinemaRelatedBeyondKind;
+  creator: string | null;
+  reason: string;
+  searchQuery: string;
+};
+
+export type CinemaFranchiseBundle = {
+  collectionId: number | null;
+  name: string;
+  overview: string;
+  /** Official TMDB film collection parts in release order (`0` AI tokens). */
+  parts: CinemaTitle[];
+  /** AI viewing-order & continuity note (chronological vs release, spin-offs). */
+  aiUniverseNote: string | null;
+  /** Cross-format spin-offs / prequels / series not in TMDB's movie collection. */
+  aiSpinOffs: CinemaSuggestedScreenItem[];
+};
+
+export type CinemaSuggestionsPayload = {
+  subject: {
+    key: string;
+    tmdbId: number;
+    mediaType: CinemaMediaType;
+    title: string;
+    year: number | null;
+  };
+  angle: CinemaSuggestionAngle;
+  aiConfigured: boolean;
+  aiDegradedReason: string | null;
+  summary: string | null;
+  franchise: CinemaFranchiseBundle | null;
+  relatedScreen: CinemaSuggestedScreenItem[];
+  beyondScreen: CinemaRelatedBeyondItem[];
+  meta: AiRunMeta | null;
+};
+
+export type CinemaTonightPickItem = {
+  title: string;
+  year: number | null;
+  mediaType: CinemaMediaType;
+  pitch: string;
+  fitTag: string;
+  fromWatchlist: boolean;
+  resolved: CinemaTitle | null;
+};
+
+export type CinemaTonightPayload = {
+  mood: string;
+  maxMinutes: number | null;
+  sourcePool: "watchlist" | "discover";
+  picks: CinemaTonightPickItem[];
+  note: string | null;
+  aiConfigured: boolean;
+  aiDegradedReason: string | null;
+  meta: AiRunMeta | null;
+};
+

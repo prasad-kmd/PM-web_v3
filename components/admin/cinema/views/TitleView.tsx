@@ -3,8 +3,10 @@
 import {
   Calendar03Icon,
   Clock01Icon,
+  Layers01Icon,
   LinkSquare02Icon,
   PlayCircleIcon,
+  SparklesIcon,
   StarIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -22,6 +24,7 @@ import {
 import { LibraryPanel } from "@/components/admin/cinema/parts/LibraryPanel";
 import { PlayerStage } from "@/components/admin/cinema/parts/PlayerStage";
 import { StateNotice } from "@/components/admin/cinema/parts/StateNotice";
+import { SuggestionsDialog } from "@/components/admin/cinema/parts/SuggestionsDialog";
 import { useCinemaLibrary } from "@/components/admin/cinema/store/LibraryProvider";
 import { useCinemaFetch } from "@/components/admin/cinema/store/use-cinema-fetch";
 import { Button } from "@/components/ui/button";
@@ -32,6 +35,7 @@ import { progressLabel, readProgress } from "@/lib/cinema/progress";
 import {
   totalRuntimeLabel,
   type CinemaMediaType,
+  type CinemaSuggestionAngle,
   type CinemaTitle,
   type CinemaTitleDetail,
   type CinemaTitlePayload,
@@ -221,6 +225,9 @@ function TitleBody({
   onEpisodeChange: (season: number, episode: number | null) => void;
 }) {
   const isTv = title.mediaType === "tv";
+  const [suggestionsOpen, setSuggestionsOpen] = useState(false);
+  const [suggestionsAngle, setSuggestionsAngle] =
+    useState<CinemaSuggestionAngle>("balanced");
   const backdrop = tmdbBackdropUrl(title.backdropPath, "w1280");
   const poster = tmdbPosterUrl(title.posterPath, TMDB_POSTER_SIZE.card);
   const trailer = title.videos[0] ?? null;
@@ -486,6 +493,38 @@ function TitleBody({
           ) : null}
 
           <div className="cinema-hero-actions">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setSuggestionsAngle("balanced");
+                setSuggestionsOpen(true);
+              }}
+            >
+              <HugeiconsIcon
+                icon={SparklesIcon}
+                strokeWidth={1.9}
+                size={13}
+              />
+              Suggestions
+            </Button>
+            {title.collection ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setSuggestionsAngle("franchise_lore");
+                  setSuggestionsOpen(true);
+                }}
+              >
+                <HugeiconsIcon
+                  icon={Layers01Icon}
+                  strokeWidth={1.9}
+                  size={13}
+                />
+                {title.collection.name}
+              </Button>
+            ) : null}
             {trailerUrl ? (
               <Button
                 size="sm"
@@ -810,6 +849,14 @@ function TitleBody({
       ) : null}
 
       <DownloadPanel imdbId={title.imdbId} title={title.title} />
+
+      <SuggestionsDialog
+        open={suggestionsOpen}
+        onOpenChange={setSuggestionsOpen}
+        title={title}
+        initialAngle={suggestionsAngle}
+        onSelectTitle={onOpenTitle}
+      />
     </div>
   );
 }

@@ -11,6 +11,7 @@ import { getTmdbAuth } from "./env";
 import { fetchJson, parsePayload } from "./http";
 import { currentCinemaLocale, ensureCinemaLocale } from "./settings";
 import {
+  TmdbCollectionDetailSchema,
   TmdbPageSchema,
   TmdbPersonSchema,
   TmdbSeasonDetailSchema,
@@ -18,6 +19,7 @@ import {
   cinemaFail,
   cinemaOk,
   titleKey,
+  type CinemaCollectionDetail,
   type CinemaEpisode,
   type CinemaFilmography,
   type CinemaFilmographyCredit,
@@ -799,6 +801,42 @@ export async function fetchCinemaTitle(
   if (!response.ok) return response;
 
   return cinemaOk(toCinemaTitleDetail(response.data, mediaType));
+}
+
+/**
+ * Fetches an official TMDB film collection (`/collection/{id}`) with zero AI
+ * token cost, sorting franchise installments in release order.
+ */
+export async function fetchCinemaCollection(
+  collectionId: number,
+): Promise<CinemaResult<CinemaCollectionDetail>> {
+  if (!Number.isFinite(collectionId) || collectionId <= 0) {
+    return cinemaFail("not_found", "Unknown collection.");
+  }
+
+  const response = await tmdbRequest(
+    `/collection/${collectionId}`,
+    TmdbCollectionDetailSchema,
+    `TMDB collection ${collectionId}`,
+    {},
+    { revalidate: CINEMA_REVALIDATE.title },
+  );
+  if (!response.ok) return response;
+
+  const rawParts = [...(response.data.parts ?? [])].sort((a, b) => {
+    const dateA = a.release_date?.trim() || "9999-99-99";
+    const dateB = b.release_date?.trim() || "9999-99-99";
+    return dateA.localeCompare(dateB);
+  });
+
+  return cinemaOk({
+    id: response.data.id,
+    name: response.data.name.trim(),
+    overview: response.data.overview?.trim() ?? "",
+    posterPath: response.data.poster_path ?? null,
+    backdropPath: response.data.backdrop_path ?? null,
+    parts: toTitles(rawParts, "movie"),
+  });
 }
 
 export async function fetchCinemaSeason(
