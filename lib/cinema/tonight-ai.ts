@@ -31,7 +31,7 @@ const WireTonightSchema = z.object({
 });
 
 const SYSTEM_PROMPT = [
-  "You are a concise screening concierge. Reply ONLY with one minified JSON object:",
+  "You are a concise screening concierge. Output ONLY one raw minified JSON object (no markdown, no explanation):",
   '{"n":"1-sentence note","p":[{"t":"Exact Title","y":2022,"m":"movie|tv","f":"<=3 word fit badge","w":"1-sentence pitch for tonight"}]}',
   "Pick up to 3 titles strictly respecting mood and runtime limit. When Pool=watchlist, choose ONLY from Watchlist candidates provided.",
 ].join("\n");
@@ -183,6 +183,7 @@ export async function buildCinemaTonightPicks(options: {
     userPrompt,
     schema: WireTonightSchema,
     bypassCache: options.bypassCache,
+    deadlineMs: 18_000,
   });
 
   if (!aiRes.ok) {
@@ -221,12 +222,18 @@ export async function buildCinemaTonightPicks(options: {
         };
       }
 
-      const searched = await searchCinema(item.t, 1);
-      const hit = searched.ok
-        ? (searched.data.titles.find(
-            (c) => c.mediaType === (item.m as CinemaMediaType),
-          ) ?? searched.data.titles[0] ?? null)
-        : null;
+      const searched = await Promise.race([
+        searchCinema(item.t, 1),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_800)),
+      ]);
+      const hit =
+        searched && searched.ok
+          ? (searched.data.titles.find(
+              (c) => c.mediaType === (item.m as CinemaMediaType),
+            ) ??
+            searched.data.titles[0] ??
+            null)
+          : null;
 
       return {
         title: hit?.title ?? item.t,

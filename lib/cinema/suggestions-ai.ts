@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { readAiCache, recordAiLedgerEvent } from "@/lib/ai/cache";
 import { compactList, compactText } from "@/lib/ai/token-budget";
 import { isUnoRouterConfigured, runUnoRouterJson } from "@/lib/ai/unorouter";
 import { listCinemaLibrary } from "./library";
@@ -9,7 +10,6 @@ import {
   searchCinema,
 } from "./tmdb";
 import {
-  cinemaFail,
   cinemaOk,
   type CinemaCollectionDetail,
   type CinemaFranchiseBundle,
@@ -24,6 +24,39 @@ import {
   type CinemaTitle,
   type CinemaTitleDetail,
 } from "./types";
+
+/* -------------------------------------------------------------------------- */
+/* Fast 60s library snapshot so cold Notion queries never stall Suggestions   */
+/* -------------------------------------------------------------------------- */
+
+let librarySnapshotCache: {
+  entries: CinemaLibraryEntry[];
+  expiresAtMs: number;
+} | null = null;
+
+async function getLibraryEntriesFast(
+  timeoutMs = 1_200,
+): Promise<CinemaLibraryEntry[]> {
+  if (librarySnapshotCache && librarySnapshotCache.expiresAtMs > Date.now()) {
+    return librarySnapshotCache.entries;
+  }
+
+  const fetchPromise = listCinemaLibrary()
+    .then((res) => {
+      librarySnapshotCache = {
+        entries: res.entries,
+        expiresAtMs: Date.now() + 60_000,
+      };
+      return res.entries;
+    })
+    .catch(() => librarySnapshotCache?.entries ?? []);
+
+  const timeoutFallback = new Promise<CinemaLibraryEntry[]>((resolve) => {
+    setTimeout(() => resolve(librarySnapshotCache?.entries ?? []), timeoutMs);
+  });
+
+  return Promise.race([fetchPromise, timeoutFallback]);
+}
 
 /* -------------------------------------------------------------------------- */
 /* Compact wire schema — short keys save ~40% output tokens on `:free` models */
@@ -75,9 +108,9 @@ const ANGLE_DIRECTIVES: Record<CinemaSuggestionAngle, string> = {
 };
 
 const SYSTEM_PROMPT = [
-  "You are a film & TV curator. Reply ONLY with one minified JSON object matching:",
+  "You are a film & TV curator. Output ONLY one raw minified JSON object (no markdown, no explanation):",
   '{"s":"1-sentence synthesis","f":{"n":"Franchise/universe name or empty","o":"Concise watch-order & continuity note","u":[{"t":"Title","y":2024,"m":"movie|tv","g":"Spin-off|Prequel|Sequel|Companion","w":"1-sentence link"}]},"r":[{"t":"Title","y":2019,"m":"movie|tv","g":"<=3 word tag","w":"Specific 1-sentence reason"}],"b":[{"t":"Title","k":"book|comic|soundtrack|game|documentary|essay","c":"Creator or null","w":"1-sentence connection"}]}',
-  "Rules: max 6 items in r, max 4 in f.u, max 3 in b. Use exact canonical English release titles so TMDB lookup succeeds. Set f to null if truly standalone with no spin-offs/sequels. Never repeat Target or Skip titles. Plain direct prose, no hype.",
+  "Rules: max 5 items in r, max 3 in f.u, max 3 in b. Use exact canonical English release titles so TMDB lookup succeeds. Set f to null if truly standalone with no spin-offs/sequels. Never repeat Target or Skip titles. Plain direct prose.",
 ].join("\n");
 
 function normalizeLookupKey(title: string): string {
@@ -89,8 +122,8 @@ function normalizeLookupKey(title: string): string {
 }
 
 /**
- * Resolves an AI-named film or series against TMDB multi-search so every card
- * renders a real poster, score, year, and in-studio navigation link.
+ * Resolves an AI-named film or series against TMDB multi-search with a tight
+ * 1.8s timeout so slow search calls never delay the modal.
  */
 async function resolveSuggestedTitle(
   candidate: {
@@ -100,8 +133,11 @@ async function resolveSuggestedTitle(
   },
   excludeKeys: ReadonlySet<string>,
 ): Promise<CinemaTitle | null> {
-  const res = await searchCinema(candidate.title, 1);
-  if (!res.ok || res.data.titles.length === 0) return null;
+  const res = await Promise.race([
+    searchCinema(candidate.title, 1),
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_800)),
+  ]);
+  if (!res || !res.ok || res.data.titles.length === 0) return null;
 
   const targetNorm = normalizeLookupKey(candidate.title);
   let best: { item: CinemaTitle; score: number } | null = null;
@@ -221,30 +257,40 @@ export async function buildCinemaSuggestions(options: {
   angle?: CinemaSuggestionAngle;
   bypassCache?: boolean;
 }): Promise<CinemaResult<CinemaSuggestionsPayload>> {
+  const startMs = Date.now();
   const angle: CinemaSuggestionAngle = options.angle ?? "balanced";
 
-  // 1. Fetch title detail + library in parallel (`async-parallel`).
-  const [detailRes, libraryRes] = await Promise.all([
-    fetchCinemaTitle(options.mediaType, options.tmdbId),
-    listCinemaLibrary(),
-  ]);
-
+  // 1. Fetch TMDB title detail first (Next.js cached, typically <100ms).
+  const detailRes = await fetchCinemaTitle(options.mediaType, options.tmdbId);
   if (!detailRes.ok) return detailRes;
   const detail = detailRes.data;
 
-  // 2. If the film belongs to an official TMDB collection, load all parts (0 AI tokens).
-  let tmdbCollection: CinemaCollectionDetail | null = null;
-  if (detail.collection?.id) {
-    const colRes = await fetchCinemaCollection(detail.collection.id);
-    if (colRes.ok) tmdbCollection = colRes.data;
-  }
+  const cachePayload = {
+    key: detail.key,
+    angle,
+    collectionId: detail.collection?.id ?? null,
+  };
+
+  // 2. Run TMDB collection fetch, AI cache check, and time-bounded library read IN PARALLEL.
+  const [colRes, preCached, libraryEntries] = await Promise.all([
+    detail.collection?.id
+      ? fetchCinemaCollection(detail.collection.id)
+      : Promise.resolve(null),
+    !options.bypassCache
+      ? readAiCache<WireSuggestions>("cinema_suggestions", cachePayload)
+      : Promise.resolve(null),
+    getLibraryEntriesFast(1_200),
+  ]);
+
+  const tmdbCollection: CinemaCollectionDetail | null =
+    colRes && colRes.ok ? colRes.data : null;
 
   const collectionPartKeys = new Set<string>(
     (tmdbCollection?.parts ?? []).map((p) => p.key),
   );
 
   const aiConfigured = isUnoRouterConfigured();
-  if (!aiConfigured) {
+  if (!aiConfigured && !preCached) {
     const franchise: CinemaFranchiseBundle | null = tmdbCollection
       ? {
           collectionId: tmdbCollection.id,
@@ -276,75 +322,92 @@ export async function buildCinemaSuggestions(options: {
     });
   }
 
-  // 3. Build compact micro-prompt (~170–220 tokens) and query UnoRouter `:free`.
-  const userPrompt = buildCompactUserPrompt(
-    detail,
-    tmdbCollection,
-    libraryRes.entries,
-    angle,
-  );
+  // 3. Use pre-loaded cache hit (<250ms total!) or query UnoRouter `:free` with an 18s ceiling.
+  let wire: WireSuggestions;
+  let aiMeta: CinemaSuggestionsPayload["meta"];
 
-  // Cache key depends on title identity, angle, and top library seed fingerprint.
-  const seedFingerprint = libraryRes.entries
-    .filter((e) => (e.rating ?? 0) >= 8 || e.status === "Favorite")
-    .slice(0, 4)
-    .map((e) => `${e.titleKey}:${e.rating ?? "F"}`)
-    .join("|");
-
-  const aiRes = await runUnoRouterJson<WireSuggestions>({
-    task: "cinema_suggestions",
-    cachePayload: {
-      key: detail.key,
-      angle,
-      collectionId: detail.collection?.id ?? null,
-      seeds: seedFingerprint,
-    },
-    systemPrompt: SYSTEM_PROMPT,
-    userPrompt,
-    schema: WireSuggestionsSchema,
-    bypassCache: options.bypassCache,
-  });
-
-  if (!aiRes.ok) {
-    const franchise: CinemaFranchiseBundle | null = tmdbCollection
-      ? {
-          collectionId: tmdbCollection.id,
-          name: tmdbCollection.name,
-          overview: tmdbCollection.overview,
-          parts: tmdbCollection.parts,
-          aiUniverseNote: null,
-          aiSpinOffs: [],
-        }
-      : null;
-
-    return cinemaOk({
-      subject: {
-        key: detail.key,
-        tmdbId: detail.tmdbId,
-        mediaType: detail.mediaType,
-        title: detail.title,
-        year: detail.year,
+  if (preCached) {
+    wire = preCached.data;
+    aiMeta = {
+      task: "cinema_suggestions",
+      model: preCached.model,
+      cached: true,
+      cacheSource: preCached.source,
+      usage: preCached.usage,
+      latencyMs: Math.max(1, Date.now() - startMs),
+      generatedAt: preCached.generatedAt,
+    };
+    void recordAiLedgerEvent({
+      task: "cinema_suggestions",
+      cached: true,
+      usage: {
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        estimated: false,
       },
-      angle,
-      aiConfigured: true,
-      aiDegradedReason: aiRes.error.message,
-      summary: null,
-      franchise,
-      relatedScreen: fallbackRelatedFromTmdb(detail, collectionPartKeys),
-      beyondScreen: [],
-      meta: null,
     });
+  } else {
+    const userPrompt = buildCompactUserPrompt(
+      detail,
+      tmdbCollection,
+      libraryEntries,
+      angle,
+    );
+
+    const aiRes = await runUnoRouterJson<WireSuggestions>({
+      task: "cinema_suggestions",
+      cachePayload,
+      systemPrompt: SYSTEM_PROMPT,
+      userPrompt,
+      schema: WireSuggestionsSchema,
+      bypassCache: true, // Already checked above in parallel
+      deadlineMs: 18_000,
+    });
+
+    if (!aiRes.ok) {
+      const franchise: CinemaFranchiseBundle | null = tmdbCollection
+        ? {
+            collectionId: tmdbCollection.id,
+            name: tmdbCollection.name,
+            overview: tmdbCollection.overview,
+            parts: tmdbCollection.parts,
+            aiUniverseNote: null,
+            aiSpinOffs: [],
+          }
+        : null;
+
+      return cinemaOk({
+        subject: {
+          key: detail.key,
+          tmdbId: detail.tmdbId,
+          mediaType: detail.mediaType,
+          title: detail.title,
+          year: detail.year,
+        },
+        angle,
+        aiConfigured: true,
+        aiDegradedReason: aiRes.error.message,
+        summary: null,
+        franchise,
+        relatedScreen: fallbackRelatedFromTmdb(detail, collectionPartKeys),
+        beyondScreen: [],
+        meta: null,
+      });
+    }
+
+    wire = aiRes.data;
+    aiMeta = aiRes.meta;
   }
 
-  const wire = aiRes.data;
   const excludeForSpinOffs = new Set<string>([
     detail.key,
     ...collectionPartKeys,
   ]);
 
-  // 4. Resolve AI spin-offs and related picks against TMDB in parallel.
-  const rawSpinOffs = wire.f?.u ?? [];
-  const rawRelated = wire.r ?? [];
+  // 4. Resolve AI spin-offs and related picks against TMDB in parallel (time-bounded).
+  const rawSpinOffs = (wire.f?.u ?? []).slice(0, 3);
+  const rawRelated = (wire.r ?? []).slice(0, 5);
 
   const [resolvedSpinOffs, resolvedRelated] = await Promise.all([
     Promise.all(
@@ -457,6 +520,6 @@ export async function buildCinemaSuggestions(options: {
         ? dedupedRelated
         : fallbackRelatedFromTmdb(detail, collectionPartKeys),
     beyondScreen,
-    meta: aiRes.meta,
+    meta: aiMeta,
   });
 }

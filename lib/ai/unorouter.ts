@@ -14,11 +14,14 @@ import {
   UNOROUTER_BUSY_COOLDOWN_MS,
   UNOROUTER_DEFAULT_BASE_URL,
   UNOROUTER_DEFAULT_COOLDOWN_MS,
+  UNOROUTER_DEFAULT_DEADLINE_MS,
   UNOROUTER_DEFAULT_FREE_MODELS,
   UNOROUTER_FREE_INPUT_CAP_TOKENS,
   UNOROUTER_INVALID_MODEL_COOLDOWN_MS,
+  UNOROUTER_MAX_ATTEMPTS,
   UNOROUTER_MODELS_TIMEOUT_MS,
-  UNOROUTER_TIMEOUT_MS,
+  UNOROUTER_PER_MODEL_TIMEOUT_MS,
+  UNOROUTER_SLOW_FREE_MODELS,
   type AiTaskKind,
 } from "./config";
 import { estimateTokens, parseStructuredAiOutput } from "./token-budget";
@@ -77,37 +80,74 @@ export function isUnoRouterConfigured(): boolean {
 }
 
 /**
- * Resolves the active `:free` model chain. Any non-`:free` identifier in env
- * overrides is silently discarded so paid models can never enter rotation.
+ * Some reasoning/diffusion model providers on UnoRouter reject custom
+ * `temperature` values (requiring default `1` or omitted).
+ */
+function supportsCustomTemperature(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  if (
+    lower.startsWith("gpt-6") ||
+    lower.startsWith("claude-") ||
+    lower.startsWith("mercury-") ||
+    lower.startsWith("mindshub-") ||
+    lower.startsWith("o1") ||
+    lower.startsWith("o3") ||
+    lower.startsWith("o4")
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Resolves the active `:free` model chain.
+ * - Any non-`:free` identifier in env overrides is discarded so paid models
+ *   can never enter rotation.
+ * - Known >12s–45s shared-queue slugs from legacy `.env` configs are moved
+ *   behind fast sub-7s `:free` defaults unless explicitly chosen in Settings.
  */
 export function getConfiguredFreeModelChain(): string[] {
+  const fastTier: string[] = [];
+  const slowTier: string[] = [];
   const seen = new Set<string>();
-  const chain: string[] = [];
 
-  const pushIfFree = (candidate: string | null | undefined) => {
+  const pushExplicit = (candidate: string | null | undefined) => {
     if (!candidate) return;
     const trimmed = candidate.trim();
-    if (!isFreeModelId(trimmed)) return;
-    if (seen.has(trimmed)) return;
+    if (!isFreeModelId(trimmed) || seen.has(trimmed)) return;
     seen.add(trimmed);
-    chain.push(trimmed);
+    fastTier.push(trimmed);
   };
 
-  pushIfFree(sessionPreferredModel);
-  pushIfFree(cleanEnvValue(process.env.UNOROUTER_DEFAULT_MODEL));
+  const pushEnvOrBuiltin = (candidate: string | null | undefined) => {
+    if (!candidate) return;
+    const trimmed = candidate.trim();
+    if (!isFreeModelId(trimmed) || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    if (UNOROUTER_SLOW_FREE_MODELS.has(trimmed.toLowerCase())) {
+      slowTier.push(trimmed);
+    } else {
+      fastTier.push(trimmed);
+    }
+  };
+
+  // Explicit runtime picker override always wins first position.
+  pushExplicit(sessionPreferredModel);
+
+  pushEnvOrBuiltin(cleanEnvValue(process.env.UNOROUTER_DEFAULT_MODEL));
 
   const envFallbacks = cleanEnvValue(process.env.UNOROUTER_FALLBACK_MODELS);
   if (envFallbacks) {
     for (const part of envFallbacks.split(",")) {
-      pushIfFree(part);
+      pushEnvOrBuiltin(part);
     }
   }
 
   for (const builtin of UNOROUTER_DEFAULT_FREE_MODELS) {
-    pushIfFree(builtin);
+    pushEnvOrBuiltin(builtin);
   }
 
-  return chain;
+  return [...fastTier, ...slowTier];
 }
 
 export function setSessionPreferredFreeModel(modelId: string | null): boolean {
@@ -174,6 +214,7 @@ type UnoRouterChatPayload = {
   choices?: Array<{
     message?: {
       content?: string | Array<{ type?: string; text?: string }> | null;
+      reasoning_content?: string | null;
     };
   }>;
   usage?: {
@@ -189,19 +230,28 @@ type UnoRouterChatPayload = {
 };
 
 function extractAssistantText(payload: UnoRouterChatPayload): string {
-  const content = payload.choices?.[0]?.message?.content;
-  if (typeof content === "string") return content;
+  const msg = payload.choices?.[0]?.message;
+  const content = msg?.content;
+  if (typeof content === "string" && content.trim().length > 0) {
+    return content;
+  }
   if (Array.isArray(content)) {
-    return content
+    const joined = content
       .map((part) => (typeof part?.text === "string" ? part.text : ""))
-      .join("");
+      .join("")
+      .trim();
+    if (joined.length > 0) return joined;
+  }
+  if (typeof msg?.reasoning_content === "string" && msg.reasoning_content.includes("{")) {
+    return msg.reasoning_content;
   }
   return "";
 }
 
 /**
  * Executes a structured JSON completion on UnoRouter using strictly `:free`
- * models, automatic multi-model failover on 429/503, and two-tier caching.
+ * models, bounded per-model & total wall-clock deadlines, automatic failover
+ * on 429/503/403, and two-tier caching.
  */
 export async function runUnoRouterJson<T>(options: {
   task: AiTaskKind;
@@ -211,11 +261,14 @@ export async function runUnoRouterJson<T>(options: {
   schema: z.ZodType<T>;
   bypassCache?: boolean;
   preferredModel?: string;
+  deadlineMs?: number;
 }): Promise<AiResult<T>> {
   const startMs = Date.now();
+  const hardDeadlineAtMs =
+    startMs + Math.max(4_000, options.deadlineMs ?? UNOROUTER_DEFAULT_DEADLINE_MS);
   const budget = AI_TASK_BUDGETS[options.task];
 
-  // 1. Check cache first (works even before checking live cooldowns — 0 tokens).
+  // 1. Check cache first (0 tokens, <1.4s bounded RTDB read).
   if (!options.bypassCache) {
     const cached = await readAiCache<T>(options.task, options.cachePayload);
     if (cached) {
@@ -273,7 +326,7 @@ export async function runUnoRouterJson<T>(options: {
     );
   }
 
-  // 3. Build candidate `:free` chain ordered by readiness.
+  // 3. Build candidate `:free` chain ordered by readiness & speed.
   const baseChain = getConfiguredFreeModelChain();
   const candidates = options.preferredModel
     ? [
@@ -291,11 +344,17 @@ export async function runUnoRouterJson<T>(options: {
 
   return withSingleFlight(async () => {
     const now = Date.now();
+    if (hardDeadlineAtMs - now < 1_800) {
+      return aiFail(
+        "upstream",
+        "AI request waited too long in queue; showing fast fallback.",
+      );
+    }
+
     const readyModels = candidates.filter(
       (id) => getModelState(id).cooldownUntilMs <= now,
     );
 
-    // If every `:free` model is cooling down, check if one frees up within 5s.
     let ordered = readyModels;
     if (ordered.length === 0) {
       const sortedBySoonest = [...candidates].sort(
@@ -304,7 +363,8 @@ export async function runUnoRouterJson<T>(options: {
       );
       const soonest = sortedBySoonest[0];
       const waitMs = getModelState(soonest).cooldownUntilMs - Date.now();
-      if (waitMs > 0 && waitMs <= 5_000) {
+      const maxWait = Math.min(3_500, hardDeadlineAtMs - Date.now() - 2_500);
+      if (waitMs > 0 && waitMs <= maxWait) {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
         ordered = [soonest];
       } else {
@@ -317,6 +377,7 @@ export async function runUnoRouterJson<T>(options: {
       }
     }
 
+    const modelsToTry = ordered.slice(0, UNOROUTER_MAX_ATTEMPTS);
     const attempted: string[] = [];
     let lastErrorMessage = "UnoRouter free models could not complete the request.";
     let lastStatus: number | undefined;
@@ -324,9 +385,34 @@ export async function runUnoRouterJson<T>(options: {
     let sawBusy = false;
     let minRetrySec: number | undefined;
 
-    for (const modelId of ordered) {
+    for (const modelId of modelsToTry) {
       if (!isFreeModelId(modelId)) continue;
+
+      const remainingMs = hardDeadlineAtMs - Date.now();
+      if (remainingMs < 1_800) {
+        lastErrorMessage =
+          "Free AI response exceeded time budget; showing instant catalogue results.";
+        break;
+      }
+
+      const attemptTimeoutMs = Math.min(
+        UNOROUTER_PER_MODEL_TIMEOUT_MS,
+        remainingMs - 250,
+      );
       attempted.push(modelId);
+
+      const requestBody: Record<string, unknown> = {
+        model: modelId,
+        messages: [
+          { role: "system", content: options.systemPrompt },
+          { role: "user", content: options.userPrompt },
+        ],
+        max_tokens: budget.maxOutputTokens,
+        stream: false,
+      };
+      if (supportsCustomTemperature(modelId)) {
+        requestBody.temperature = budget.temperature;
+      }
 
       let response: Response;
       try {
@@ -337,26 +423,17 @@ export async function runUnoRouterJson<T>(options: {
             "Content-Type": "application/json",
             Accept: "application/json",
           },
-          body: JSON.stringify({
-            model: modelId,
-            messages: [
-              { role: "system", content: options.systemPrompt },
-              { role: "user", content: options.userPrompt },
-            ],
-            max_tokens: budget.maxOutputTokens,
-            temperature: budget.temperature,
-            stream: false,
-          }),
-          signal: AbortSignal.timeout(UNOROUTER_TIMEOUT_MS),
+          body: JSON.stringify(requestBody),
+          signal: AbortSignal.timeout(attemptTimeoutMs),
           cache: "no-store",
         });
       } catch (error) {
         const isTimeout =
           error instanceof Error &&
           (error.name === "TimeoutError" || error.name === "AbortError");
-        markModelCooldown(modelId, 20_000, "error");
+        markModelCooldown(modelId, 45_000, "busy");
         lastErrorMessage = isTimeout
-          ? `Model ${modelId} timed out.`
+          ? `Model ${modelId} took longer than ${Math.round(attemptTimeoutMs / 1000)}s.`
           : "Could not reach UnoRouter.";
         continue;
       }
@@ -375,11 +452,16 @@ export async function runUnoRouterJson<T>(options: {
         );
       }
 
+      // 403 on `:free` usually means provider privacy consent wasn't enabled on unorouter.com/en/consents.
       if (response.status === 402 || response.status === 403) {
-        markModelCooldown(modelId, UNOROUTER_BUSY_COOLDOWN_MS, "error");
+        markModelCooldown(
+          modelId,
+          UNOROUTER_INVALID_MODEL_COOLDOWN_MS,
+          "invalid",
+        );
         lastErrorMessage =
           payload?.error?.message ||
-          `Key is not permitted to use ${modelId} (${response.status}).`;
+          `Model ${modelId} requires provider consent on UnoRouter (${response.status}).`;
         continue;
       }
 
@@ -422,7 +504,7 @@ export async function runUnoRouterJson<T>(options: {
       }
 
       if (!response.ok || !payload) {
-        markModelCooldown(modelId, 30_000, "error");
+        markModelCooldown(modelId, 45_000, "error");
         lastErrorMessage =
           payload?.error?.message ||
           `UnoRouter returned HTTP ${response.status}.`;
@@ -432,8 +514,7 @@ export async function runUnoRouterJson<T>(options: {
       const rawText = extractAssistantText(payload);
       const parsed = parseStructuredAiOutput(rawText, options.schema);
       if (!parsed.ok) {
-        // Try the next `:free` model if one produced malformed/truncated JSON.
-        markModelCooldown(modelId, 15_000, "error");
+        markModelCooldown(modelId, 30_000, "error");
         lastErrorMessage = `${modelId}: ${parsed.message}`;
         continue;
       }
@@ -458,7 +539,8 @@ export async function runUnoRouterJson<T>(options: {
       };
 
       const generatedAt = new Date().toISOString();
-      await writeAiCache({
+      // Memory updates run synchronously; Firebase RTDB writes flush non-blocking.
+      void writeAiCache({
         task: options.task,
         payload: options.cachePayload,
         data: parsed.data,
@@ -467,7 +549,7 @@ export async function runUnoRouterJson<T>(options: {
         ttlSeconds: budget.cacheTtlSeconds,
         generatedAt,
       });
-      await recordAiLedgerEvent({
+      void recordAiLedgerEvent({
         task: options.task,
         cached: false,
         usage,
@@ -499,7 +581,7 @@ export async function runUnoRouterJson<T>(options: {
     if (sawBusy) {
       return aiFail(
         "providers_busy",
-        "Free upstream providers are temporarily saturated (503). Retry in a minute.",
+        "Free upstream providers are temporarily busy (503). Showing TMDB franchise & catalogue matches.",
         { status: 503, attemptedModels: attempted },
       );
     }
@@ -573,14 +655,21 @@ export async function getAiStatusSummary(options?: {
       id,
       coolingDown: remainingMs > 0,
       cooldownRemainingSec: Math.ceil(remainingMs / 1000),
-      lastState: remainingMs > 0 ? state.lastState : state.lastState === "rate_limited" || state.lastState === "busy" ? "idle" : state.lastState,
+      lastState:
+        remainingMs > 0
+          ? state.lastState
+          : state.lastState === "rate_limited" || state.lastState === "busy"
+            ? "idle"
+            : state.lastState,
       lastUsedAt: state.lastUsedAt,
     };
   });
 
   const [ledger, discoveredFreeModels] = await Promise.all([
     getAiTokenLedger(),
-    options?.discover ? discoverUnoRouterFreeModels() : Promise.resolve(undefined),
+    options?.discover
+      ? discoverUnoRouterFreeModels()
+      : Promise.resolve(undefined),
   ]);
 
   return {

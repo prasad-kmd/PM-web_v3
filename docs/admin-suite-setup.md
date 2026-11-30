@@ -200,8 +200,8 @@ All four owner studios can optionally share a zero-cost AI backend powered by **
 
 ```env
 UNOROUTER_API_KEY=sk-ur-...
-UNOROUTER_DEFAULT_MODEL=glm-5.3-flash:free
-UNOROUTER_FALLBACK_MODELS=minimax-m3.1-flash:free,mimo-v2.6-flash:free,axon-1.8-flash:free,kimi-k3.1-pro:free
+UNOROUTER_DEFAULT_MODEL=mercury-3:free
+UNOROUTER_FALLBACK_MODELS=nemotron-3.5-bolt-e4b:free,gpt-6:free,nemotron-3.5-lightning-30b-a3b:free,k2-horizon:free
 ```
 
 ### Token & Rate-Limit Conservation Architecture

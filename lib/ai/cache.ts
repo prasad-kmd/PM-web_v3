@@ -105,7 +105,7 @@ export async function readAiCache<T>(
 
   const remote = await rtdbGet<StoredCacheEnvelope<T>>(rtdbPath, {
     revalidate: false,
-    timeoutMs: 3_500,
+    timeoutMs: 1_400,
   });
   if (
     !remote ||
@@ -229,8 +229,6 @@ export async function recordAiLedgerEvent(options: {
   cached: boolean;
   usage: AiUsageStats;
 }): Promise<void> {
-  await ensureLedgerHydrated();
-
   const nowIso = new Date().toISOString();
   memoryLedger.totalRequests += 1;
   if (options.cached) {
@@ -256,7 +254,9 @@ export async function recordAiLedgerEvent(options: {
   memoryLedger.lastUpdatedAt = nowIso;
 
   if (isFirebaseConfigured()) {
-    void rtdbPut("ai_ledger/summary", memoryLedger).catch(() => null);
+    void ensureLedgerHydrated()
+      .then(() => rtdbPut("ai_ledger/summary", memoryLedger))
+      .catch(() => null);
   }
 }
 

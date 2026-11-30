@@ -12,6 +12,7 @@ import { CONTENT_TYPES } from "@/lib/content-types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 

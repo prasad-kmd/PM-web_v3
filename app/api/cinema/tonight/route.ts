@@ -4,6 +4,7 @@ import { buildCinemaTonightPicks } from "@/lib/cinema/tonight-ai";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 

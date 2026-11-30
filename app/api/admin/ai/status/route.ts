@@ -11,6 +11,7 @@ import { sameOrigin } from "@/lib/comments/request-context";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 30;
 
 const HEADERS = { "Cache-Control": "private, no-store, max-age=0" };
 

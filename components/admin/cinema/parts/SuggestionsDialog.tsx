@@ -150,7 +150,9 @@ export function SuggestionsDialog({
             kind: "error",
             message:
               payload?.error ??
-              `Suggestions request failed (${response.status}).`,
+              (response.status === 504
+                ? "Free AI provider timed out on cold start (504). Click Retry - TMDB cache is now warmed."
+                : `Suggestions request failed (${response.status}).`),
           });
           return;
         }

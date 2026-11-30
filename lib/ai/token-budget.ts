@@ -69,8 +69,13 @@ export function compactList(
  * balanced JSON object or array.
  */
 export function extractJsonValue(raw: string): unknown {
-  const withoutThink = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+  const withoutClosedThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  // If an unclosed `<think>` precedes a JSON object, strip up to the first `{` or `[`.
+  const withoutUnclosedThink = withoutClosedThink.replace(
+    /<think>[\s\S]*?(?=[{[""])/i,
+    "",
+  );
+  const withoutThink = withoutUnclosedThink
     .replace(/```(?:json)?/gi, "")
     .replace(/```/g, "")
     .trim();

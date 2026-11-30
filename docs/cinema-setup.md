@@ -234,9 +234,9 @@ Watchlist concierge:
 - **AI-Curated Related Films, Companion Series & Beyond Screen:** When
   `UNOROUTER_API_KEY` is set, `lib/cinema/suggestions-ai.ts` sends a compact
   ~170–220 token micro-digest (title, year, director/creator, genres, short
-  synopsis, and up to 5 top-rated Notion library seeds) to UnoRouter `:free`
-  models (`glm-5.3-flash:free` → `minimax-m3.1-flash:free` →
-  `mimo-v2.6-flash:free` → `axon-1.8-flash:free` → `kimi-k3.1-pro:free`),
+  synopsis, and up to 4 top-rated Notion library seeds) to low-latency UnoRouter
+  `:free` models (`mercury-3:free` → `nemotron-3.5-bolt-e4b:free` →
+  `gpt-6:free` → `nemotron-3.5-lightning-30b-a3b:free` → `k2-horizon:free`),
   resolves AI picks against TMDB in parallel for live posters/ratings, and
   surfaces source novels, manga, games, and lore connections under **Beyond
   screen & lore**.
