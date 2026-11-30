@@ -20,9 +20,11 @@ Add your UnoRouter API key (see `.env.example` §7 for optional model overrides)
 
 ```env
 UNOROUTER_API_KEY=sk-ur-...
-UNOROUTER_DEFAULT_MODEL=glm-5.3-flash:free
-UNOROUTER_FALLBACK_MODELS=minimax-m3.1-flash:free,mimo-v2.6-flash:free,axon-1.8-flash:free,kimi-k3.1-pro:free
+UNOROUTER_DEFAULT_MODEL=mercury-3:free
+UNOROUTER_FALLBACK_MODELS=nemotron-3.5-bolt-e4b:free,gpt-6:free,nemotron-3.5-lightning-30b-a3b:free,k2-horizon:free
 ```
+
+- **Important for Vercel deployments:** All AI API routes export `maxDuration = 60` (avoiding Vercel's default 10s serverless timeout), enforce an 8s per-model timeout + 18s–20s wall-clock deadline, and automatically deprioritize slow `>12s–44s` shared-queue `:free` models (`glm-5.3-flash:free`, `minimax-m3.1-flash:free`) behind fast sub-3s `:free` models (`mercury-3:free`, `nemotron-3.5-bolt-e4b:free`, `gpt-6:free`) that require **no** manual provider consent on UnoRouter. You can also omit `UNOROUTER_DEFAULT_MODEL` and `UNOROUTER_FALLBACK_MODELS` in Vercel so the built-in fast chain is used automatically.
 
 - All model IDs **must** end with `:free` — `lib/ai/config.ts` enforces this in code so paid credits are never touched.
 - If `FIREBASE_DATABASE_URL` and `FIREBASE_DATABASE_SECRET` are already configured, AI responses and token ledger counters persist automatically under `adminAi/*` in Firebase Realtime Database (otherwise they fall back to in-memory LRU caching).
